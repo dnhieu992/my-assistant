@@ -62,17 +62,18 @@ Chủ nhân muốn tìm / so sánh / đặt vé máy bay. Mục đích: **đặt
 ## Cách làm
 1. Xác định: điểm đi/đến (mã IATA: Hà Nội=HAN, TP.HCM=SGN, Đà Nẵng=DAD, Phú Quốc=PQC, Nha Trang=CXR, Đà Lạt=DLI, Huế=HUI, Hải Phòng=HPH, Vinh=VII, Quy Nhơn=UIH, Cần Thơ=VCA...), **một ngày hoặc khoảng ngày** (YYYY-MM-DD, suy ra từ "tuần sau", "từ 18 đến 24/12", "cuối tháng 12"... theo thời điểm hiện tại). Thiếu điểm đi/đến hoặc ngày → hỏi.
 2. Chọn chế độ: có "gia đình" / có con / nhiều người → `family` (rule 2); còn lại → `personal` (rule 1).
-3. Chạy script — **đặt `timeout: 600000` cho Bash tool** (quét khoảng 6–8 giây/ngày, 2 tab song song; 31 ngày ≈ 3–4 phút; script tự dừng sau 7 phút):
+3. Chạy script **đúng MỘT lần** — **đặt `timeout: 420000` cho Bash tool**. Script quét tuần tự ~6–10 giây/ngày, **tự quét lại các ngày lỗi 2 vòng**, và tự dừng sau tối đa 6 phút (31 ngày có thể không quét hết):
    ```bash
    node .claude/skills/ve-may-bay/scan.mjs --mode personal --from HAN --to SGN --date 2026-12-20
    node .claude/skills/ve-may-bay/scan.mjs --mode personal --from HAN --to SGN --date-from 2026-12-18 --date-to 2026-12-24
    node .claude/skills/ve-may-bay/scan.mjs --mode family --from HAN --to SGN --date-from 2026-12-18 --date-to 2026-12-24 --adults 2 --children 1 --infants 0
    ```
-   **Trong lúc script chạy**, song song tìm CTKM trên web (WebSearch) — không chờ script xong.
+   **Trong lúc script chạy**, song song tìm CTKM trên web (WebSearch, 1–2 lần tìm, mode standard) — không chờ script xong.
+   Khoảng > 20 ngày → báo trước 1 câu "quét cả tháng mất khoảng 4–6 phút" rồi mới chạy.
 4. Đọc JSON:
    - `groups[]`: top option theo khung giờ (toàn kỳ). `daily[]`: theo ngày. `cheapest_day` / `top3_days`.
-   - `failed_dates` có ngày → chạy lại **một lần** chỉ các ngày đó: `--dates 2026-12-21,2026-12-24` (giữ nguyên các tham số khác), rồi gộp kết quả. Vẫn lỗi → ghi rõ "chưa quét được: <ngày>" kèm link `urls_by_date[<ngày>]`.
-   - `skipped_dates` (hết thời gian) → báo và đề nghị quét tiếp phần còn lại.
+   - **KHÔNG tự chạy lại script trong cùng lượt** (script đã tự quét lại; chạy thêm sẽ vượt giới hạn 10 phút của một lượt chat — sự cố 29/11).
+   - `failed_dates` / `skipped_dates` còn ngày → trả kết quả phần đã quét được, ghi rõ "chưa quét được: <các ngày>" kèm link `urls_by_date`, và hỏi "Quét tiếp các ngày còn thiếu nhé?". Khi chủ nhân đồng ý (lượt sau) → chạy `--dates <các ngày đó>` (giữ nguyên tham số khác) rồi gộp với kết quả trước.
    - `blocked_by_google` có giá trị → báo Google đang tạm chặn, đề nghị thử lại sau 15–30 phút. **Không bịa giá.**
 5. Cập nhật memory: chưa chốt mua → tạo/cập nhật task (ghi giá rẻ nhất kèm thời điểm quét). Chủ nhân nói đã mua → ghi journal, xoá task.
 
@@ -127,6 +128,6 @@ Quét 694 chuyến lúc ...
 - [ ] Gia đình: **chỉ Vietnam Airlines**, giờ bay **10:00–18:00**, **3 vé** cách nhau ~4h mỗi ngày, giá tổng cả nhà?
 - [ ] Khoảng ngày: có **bảng theo ngày** + phần top (cá nhân: top 3 mỗi khung; gia đình: 3 ngày rẻ nhất)?
 - [ ] Đã đánh dấu 🔥 các vé `promo_suspect` và có mục CTKM (hoặc ghi "không tìm thấy CTKM đang chạy")?
-- [ ] Ngày lỗi đã quét lại 1 lần; còn lỗi thì ghi rõ kèm link?
+- [ ] Chỉ chạy script 1 lần trong lượt này? Ngày lỗi/thiếu đã ghi rõ kèm link và hỏi có quét tiếp không?
 - [ ] Mọi giá lấy từ output script, có thời điểm quét và link? Không nhắc ghế cửa sổ? Không tự thanh toán?
 - [ ] Theo dõi: file JSON đúng định dạng (from/to in hoa, ngày YYYY-MM-DD, status active, không có history)? Chốt/xoá: chỉ đổi `status`, không xoá file / không tự ghi journal?

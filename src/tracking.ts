@@ -158,7 +158,9 @@ export function runScan(scanScript: string, spec: TrackSpec, dateFrom: string, e
 export async function scanWithRetry(scanScript: string, spec: TrackSpec, dateFrom: string): Promise<any> {
   const first = await runScan(scanScript, spec, dateFrom);
   const failed: string[] = (first.failed_dates ?? []).map((d: any) => d.date);
-  if (!failed.length || first.blocked_by_google) return first;
+  // Script đã tự quét lại 2 vòng; chỉ thử thêm 1 lần nữa (sau khi nghỉ) khi còn ít ngày lỗi.
+  if (!failed.length || first.blocked_by_google || failed.length > 5) return first;
+  await new Promise((r) => setTimeout(r, 30_000));
   try {
     const retry = await runScan(scanScript, spec, dateFrom, ['--dates', failed.join(',')]);
     return mergeScans(first, retry);

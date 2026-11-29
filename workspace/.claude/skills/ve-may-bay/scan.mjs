@@ -14,9 +14,12 @@ import { chromium } from 'playwright';
 
 const MAX_DAYS = 31;
 const PROMO_RATIO = 0.75; // rẻ hơn ≥ 25% so với giá trung vị → nghi là giá khuyến mãi
-const CONCURRENCY = 2; // số tab quét song song
-const ATTEMPT_TIMEOUT_MS = 40_000; // tối đa cho 1 lần tải 1 ngày
-const BUDGET_MS = Number(process.env.SCAN_BUDGET_SEC ?? 420) * 1000; // tổng thời gian quét tối đa (7 phút)
+// 1 tab tuần tự: quét dồn dập 2 tab làm Google trả kết quả chậm → nhiều ngày lỗi (sự cố 29/11).
+const CONCURRENCY = Number(process.env.SCAN_CONCURRENCY ?? 1);
+const ATTEMPT_TIMEOUT_MS = 35_000; // tối đa cho 1 lần tải 1 ngày
+const RETRY_PASSES = 2; // số vòng quét lại các ngày lỗi (dồn về cuối, có nghỉ giữa các vòng)
+// Tổng thời gian quét tối đa: 6 phút — chừa chỗ cho Claude trình bày trong giới hạn 1 lượt chat.
+const BUDGET_MS = Number(process.env.SCAN_BUDGET_SEC ?? 360) * 1000;
 
 // ---------- tham số ----------
 const argv = process.argv.slice(2);
@@ -120,21 +123,14 @@ function withTimeout(promise, ms, what) {
   ]).finally(() => clearTimeout(t));
 }
 
-async function scrapeDate(ctx, url) {
-  let lastErr;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    const page = await ctx.newPage(); // tab mới mỗi lần thử — tránh trạng thái hỏng từ ngày trước
-    try {
-      return await withTimeout(loadFlights(page, url, attempt), ATTEMPT_TIMEOUT_MS, 'tải trang');
-    } catch (e) {
-      if (e instanceof BlockedError) throw e;
-      lastErr = e;
-      await new Promise((r) => setTimeout(r, 2000 * attempt));
-    } finally {
-      await withTimeout(page.close(), 5000, 'đóng tab').catch(() => {});
-    }
+/** Một lần thử cho một ngày (tab mới mỗi lần). Thử lại do các vòng quét lại đảm nhận. */
+async function scrapeDate(ctx, url, attempt) {
+  const page = await ctx.newPage();
+  try {
+    return await withTimeout(loadFlights(page, url, attempt), ATTEMPT_TIMEOUT_MS, 'tải trang');
+  } finally {
+    await withTimeout(page.close(), 5000, 'đóng tab').catch(() => {});
   }
-  throw lastErr;
 }
 
 async function loadFlights(page, url, attempt) {
@@ -145,7 +141,7 @@ async function loadFlights(page, url, attempt) {
   // Chờ danh sách chuyến xuất hiện. KHÔNG dừng sớm theo chữ "Không tìm thấy" — chữ đó có thể
   // xuất hiện tạm lúc trang đang tải (gây ra ngày 0 chuyến giả).
   const appeared = await page
-    .waitForSelector('li [aria-label*="đồng Việt Nam"]', { timeout: 20000 })
+    .waitForSelector('li [aria-label*="đồng Việt Nam"]', { timeout: 25000 })
     .then(() => true)
     .catch(() => false);
   if (!appeared) {
@@ -153,7 +149,10 @@ async function loadFlights(page, url, attempt) {
     if (noFlights && attempt >= 2) return []; // đã thử lại mà vẫn báo không có chuyến → tin là thật
     throw new Error(noFlights ? 'báo không có chuyến — thử lại cho chắc' : 'trang không có danh sách chuyến (có thể bị chặn/tải lỗi)');
   }
-  await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+  // Kết quả đổ về dần ("Đang lấy kết quả…") — chờ dòng đó biến mất (tối đa 8s) thay vì chờ networkidle.
+  await page
+    .waitForFunction(() => !/Đang lấy kết quả|Đang tải kết quả/.test(document.body.innerText), null, { timeout: 8000, polling: 500 })
+    .catch(() => {});
   const more = page.locator('button:has-text("chuyến bay khác"), button:has-text("Hiện thêm")');
   if (await more.count()) {
     await more.first().click({ timeout: 5000 }).catch(() => {});
@@ -184,7 +183,7 @@ function dedupe(flights) {
   return [...best.values()];
 }
 
-// ---------- quét (2 tab song song, có ngân sách thời gian) ----------
+// ---------- quét (tuần tự + các vòng quét lại ngày lỗi, có ngân sách thời gian) ----------
 const startedAt = Date.now();
 const all = [];
 const days = []; // { date, weekday, url, count, error?, skipped? }
@@ -198,37 +197,55 @@ try {
     userAgent:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   });
-  const queue = dates.map((date, i) => ({ date, i }));
+  const result = new Map(); // date -> { count, error?, skipped? }
   let done = 0;
-  const worker = async () => {
-    while (queue.length) {
-      const { date } = queue.shift();
-      const url = searchUrl(date);
-      const base = { date, weekday: weekday(date), url };
-      if (blocked || Date.now() - startedAt > BUDGET_MS) {
-        days.push({ ...base, count: 0, skipped: true, error: blocked ? 'bỏ qua vì Google đang chặn' : 'hết ngân sách thời gian' });
-        continue;
-      }
-      try {
-        const labels = await scrapeDate(ctx, url);
-        const flights = dedupe(labels.map(parseLabel).filter(Boolean).map((f) => ({ ...f, date, weekday: base.weekday })));
-        all.push(...flights);
-        days.push({ ...base, count: flights.length });
-        console.error(`[${++done}/${dates.length}] ${date}: ${flights.length} chuyến`);
-      } catch (e) {
-        if (e instanceof BlockedError) blocked = e.message;
-        const msg = String(e.message).split('\n')[0];
-        days.push({ ...base, count: 0, error: msg });
-        console.error(`[${++done}/${dates.length}] ${date}: LỖI ${msg}`);
-      }
-      await new Promise((r) => setTimeout(r, 600 + Math.random() * 900));
+  const scanOne = async (date, attempt) => {
+    const tagTxt = () => (attempt > 1 ? `quét lại ${attempt - 1}` : `${++done}/${dates.length}`);
+    try {
+      const labels = await scrapeDate(ctx, searchUrl(date), attempt);
+      const flights = dedupe(labels.map(parseLabel).filter(Boolean).map((f) => ({ ...f, date, weekday: weekday(date) })));
+      all.push(...flights);
+      result.set(date, { count: flights.length });
+      console.error(`[${tagTxt()}] ${date}: ${flights.length} chuyến`);
+    } catch (e) {
+      if (e instanceof BlockedError) blocked = e.message;
+      const msg = String(e.message).split('\n')[0];
+      result.set(date, { count: 0, error: msg });
+      console.error(`[${tagTxt()}] ${date}: LỖI ${msg}`);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, dates.length) }, worker));
+  const runPass = async (list, attempt) => {
+    const queue = [...list];
+    const worker = async () => {
+      while (queue.length) {
+        const date = queue.shift();
+        if (blocked || Date.now() - startedAt > BUDGET_MS) {
+          if (!result.has(date) || result.get(date).error) {
+            result.set(date, { count: 0, skipped: true, error: blocked ? 'bỏ qua vì Google đang chặn' : 'hết ngân sách thời gian' });
+          }
+          continue;
+        }
+        await scanOne(date, attempt);
+        await new Promise((r) => setTimeout(r, 500 + Math.random() * 700));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, list.length) }, worker));
+  };
+  await runPass(dates, 1);
+  for (let pass = 1; pass <= RETRY_PASSES; pass++) {
+    const failed = dates.filter((d) => result.get(d)?.error && !result.get(d)?.skipped);
+    if (!failed.length || blocked || Date.now() - startedAt > BUDGET_MS) break;
+    console.error(`… quét lại ${failed.length} ngày lỗi (vòng ${pass}) sau ${4 * pass}s nghỉ`);
+    await new Promise((r) => setTimeout(r, 4000 * pass));
+    await runPass(failed, pass + 1);
+  }
+  for (const date of dates) {
+    const r = result.get(date) ?? { count: 0, skipped: true, error: 'hết ngân sách thời gian' };
+    days.push({ date, weekday: weekday(date), url: searchUrl(date), ...r });
+  }
 } finally {
   await withTimeout(browser.close(), 10000, 'đóng trình duyệt').catch(() => {});
 }
-days.sort((a, b) => a.date.localeCompare(b.date));
 
 // ---------- đánh dấu giá rẻ bất thường ----------
 function median(xs) {
