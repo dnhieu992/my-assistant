@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+*.log
+.DS_Store
+
+# Dữ liệu riêng tư — KHÔNG BAO GIỜ vào repo (thực tế nó nằm ở ~/assistant-data, ngoài repo)
+assistant-data/
+workspace/inbox/
+workspace/tmp/

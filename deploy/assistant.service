@@ -1,0 +1,26 @@
+[Unit]
+Description=my-assistant — trợ lý cá nhân Telegram + Claude Code
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/my-assistant
+EnvironmentFile=/root/my-assistant/.env
+# claude & node cài qua nvm → PATH phải có thư mục bin của nvm (hook guard gọi `node`)
+Environment=PATH=/root/.nvm/versions/node/v25.9.0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=NODE_ENV=production
+# Claude Code chặn --dangerously-skip-permissions khi chạy bằng root nếu thiếu biến này (quyết định Q14)
+Environment=IS_SANDBOX=1
+ExecStart=/root/.nvm/versions/node/v25.9.0/bin/node dist/index.js
+Restart=on-failure
+RestartSec=5
+# exit 78 = lỗi bảo mật/cấu hình (vd memory repo có remote) → không tự khởi động lại
+RestartPreventExitStatus=78
+KillMode=control-group
+TimeoutStopSec=20
+MemoryMax=1500M
+
+[Install]
+WantedBy=multi-user.target
