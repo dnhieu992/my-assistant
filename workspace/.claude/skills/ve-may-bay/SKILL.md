@@ -11,6 +11,7 @@ Chủ nhân muốn tìm / so sánh / đặt vé máy bay. Mục đích: **đặt
 2. nếu tôi nói đặt vé chho gia định gồm tôi, con nhỏ và .... thì chỉ scan vé của vietnam airline, khung giờ từ 10h tới 18:00  trả về 3 vé rẻ nhất ở các khung giờ cách nhau tầm 4h
 3. thông hường tôi sẽ không nói rõ ngày mua vé cụ thể mà chỉ scan từ ngày đến ngày thôi, nên phải trả về theo cả ngày nữa. và có cách nào scan được khuyến mãi không
 4. nhiều lúc search toi sẽ chưa mua ngay lập tức tôi sẽ gõ theo dõi nó thêm đi, thì tôi muốn mỗi ngày bạn vào làm việc tương tự sau đó so sánh với các ngày trước đó, và đưa cho tôi kết quả cho tới khi tôi nói chốt rồi hoặc xoá theo dõi việc này đi
+5. với skill tìm giá vé hiện tại chỉ mỗi scan ở vietnamairline , tôi muôsn tìm thêm các nguồn mua khác liên kết với vietnam airline nữa để xem có ưu đãi hơn không
 
 ## Làm rõ (chủ nhân đã quyết định ngày 2026-11-29)
 - **"Đặt vé"** = tìm + so sánh + gửi link. Trợ lý **không** tự thanh toán (trang hãng chặn bot; không nhận thông tin thẻ). Chủ nhân tự bấm đặt.
@@ -26,6 +27,11 @@ Chủ nhân muốn tìm / so sánh / đặt vé máy bay. Mục đích: **đặt
   - Nói thật giới hạn khi được hỏi: không thấy được mã giảm giá trong app, ưu đãi thẻ/ví, giá hội viên.
 
 - **Theo dõi hằng ngày** (rule 4): **bot tự quét lúc 07:15 mỗi ngày** (không gọi Claude), so sánh với lần trước + mức thấp nhất từng thấy, gửi tóm tắt kèm nút ✅ Chốt / 🗑 Xoá theo dõi / 📊 Xem đầy đủ. Lỡ giờ (bot tắt) thì chạy bù trong ngày. Ngày bay đã qua tự bỏ; hết ngày → tự dừng, ghi nhật ký "hết hạn, chưa mua". Việc của Claude chỉ là **tạo / chốt / xoá** theo dõi (xem mục dưới).
+
+- **Nguồn mua khác** (rule 5) — chủ nhân chọn ngày 2026-11-29: (A) so giá các nơi bán cùng chuyến trên trang "Tùy chọn đặt vé" của Google Flights cho **3 chuyến rẻ nhất**, áp dụng cho vé gia đình, vé cá nhân và báo cáo theo dõi; (C) tìm mã giảm giá / ưu đãi đang chạy.
+  - **(A) ĐANG THỬ NGHIỆM — CHƯA BẬT.** Không dùng `--sellers`. Nếu được hỏi: nói thật là tính năng so giá theo nơi bán đang được kiểm tra, chưa dùng được.
+  - **(C) Bật**: mỗi lần tìm vé, ngoài CTKM của hãng, tìm thêm (WebSearch, mode standard, 1–2 lần) **mã giảm giá / ưu đãi đang còn hiệu lực cho vé của hãng đó** tại các nơi bán phổ biến ở VN: Traveloka, Trip.com, Agoda, MoMo/ZaloPay/VNPay, thẻ ngân hàng. Mỗi ưu đãi ghi: nơi áp dụng, mức giảm, điều kiện (giá trị tối thiểu, thẻ, chặng/ngày bay), hạn, nguồn. Không chắc còn hiệu lực → ghi "chưa xác nhận". Không bịa mã.
+  - Mục output: `🏪 Mua ở đâu rẻ hơn` (sau phần CTKM của hãng).
 
 ## Theo dõi giá (rule 4) — việc của Claude
 **Bắt đầu** — khi chủ nhân nói "theo dõi thêm đi", "theo dõi vé này"... (thường ngay sau một lần tìm vé):
@@ -128,6 +134,7 @@ Quét 694 chuyến lúc ...
 - [ ] Gia đình: **chỉ Vietnam Airlines**, giờ bay **10:00–18:00**, **3 vé** cách nhau ~4h mỗi ngày, giá tổng cả nhà?
 - [ ] Khoảng ngày: có **bảng theo ngày** + phần top (cá nhân: top 3 mỗi khung; gia đình: 3 ngày rẻ nhất)?
 - [ ] Đã đánh dấu 🔥 các vé `promo_suspect` và có mục CTKM (hoặc ghi "không tìm thấy CTKM đang chạy")?
+- [ ] Có mục `🏪 Mua ở đâu rẻ hơn` với mã giảm giá/ưu đãi của các nơi bán (hoặc ghi "không tìm thấy ưu đãi đang chạy")?
 - [ ] Chỉ chạy script 1 lần trong lượt này? Ngày lỗi/thiếu đã ghi rõ kèm link và hỏi có quét tiếp không?
 - [ ] Mọi giá lấy từ output script, có thời điểm quét và link? Không nhắc ghế cửa sổ? Không tự thanh toán?
 - [ ] Theo dõi: file JSON đúng định dạng (from/to in hoa, ngày YYYY-MM-DD, status active, không có history)? Chốt/xoá: chỉ đổi `status`, không xoá file / không tự ghi journal?

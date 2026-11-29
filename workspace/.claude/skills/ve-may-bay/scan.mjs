@@ -7,6 +7,7 @@
  *   node scan.mjs --mode personal --from HAN --to SGN --date-from 2026-12-18 --date-to 2026-12-24
  *   node scan.mjs --mode family   --from HAN --to SGN --date-from ... --date-to ... --adults 2 --children 1 --infants 0
  *   node scan.mjs ... --dates 2026-12-21,2026-12-24      (chỉ quét lại các ngày bị lỗi)
+ *   node scan.mjs ... --sellers 3                         (THỬ NGHIỆM: so giá theo nơi bán cho 3 chuyến rẻ nhất; mặc định 0 = tắt)
  *
  * stdout: JSON kết quả. stderr: tiến độ từng ngày.
  */
@@ -36,6 +37,8 @@ const adults = Number(opt('adults', mode === 'family' ? 2 : 1));
 const children = Number(opt('children', 0)); // 2–11 tuổi
 const infants = Number(opt('infants', 0)); // dưới 2 tuổi, ngồi lòng
 const perWindow = Number(opt('top', 3));
+// So giá theo nơi bán: ĐANG THỬ NGHIỆM, mặc định TẮT (chưa kiểm chứng được — Google giới hạn VPS khi test 29/11).
+const sellersN = Number(opt('sellers', 0)); // số chuyến rẻ nhất cần so giá theo nơi bán (0 = tắt)
 
 const isoRe = /^\d{4}-\d{2}-\d{2}$/;
 if (!/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to) || !isoRe.test(dateFrom) || !isoRe.test(dateTo)) {
@@ -381,4 +384,132 @@ const result = {
   ...(mode === 'family' ? family() : personal()),
   note: `promo_suspect = rẻ hơn ≥ ${Math.round((1 - PROMO_RATIO) * 100)}% so với giá trung vị của các chuyến đã quét (có thể là giá khuyến mãi). Giá xác nhận lại trên trang hãng khi đặt.`,
 };
+// ---------- so giá theo nơi bán (trang "Tùy chọn đặt vé" của Google Flights) ----------
+const SELLER_TIMEOUT_MS = 40_000;
+const SELLERS_BUDGET_MS = BUDGET_MS + 90_000; // tối đa ~90s thêm cho phần này
+
+function pickForSellers() {
+  if (mode === 'family') {
+    const day = (result.daily ?? []).filter((d) => d.cheapest != null).sort((a, b) => a.cheapest - b.cheapest)[0];
+    return (day?.slots ?? []).map((sl) => sl.flight).filter(Boolean).slice(0, sellersN);
+  }
+  return [...all].sort((a, b) => a.price - b.price).slice(0, sellersN);
+}
+
+/** Đọc danh sách nơi bán từ chữ trên trang đặt vé. */
+function parseSellers(text) {
+  const out = [];
+  const re = /(?:Đặt vé với|Đặt với|Book with)\s+([^\n]+?)\s*\n([\s\S]{0,160}?)(\d{1,3}(?:\.\d{3})+)\s*(?:₫|đ)/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const seller = m[1].trim();
+    const price = Number(m[3].replace(/\./g, ''));
+    if (!out.some((o) => o.seller === seller)) out.push({ seller, price, official: /hãng hàng không|airline/i.test(m[2]) });
+  }
+  return out;
+}
+
+async function sellersFor(ctx, f) {
+  const page = await ctx.newPage();
+  try {
+    return await withTimeout(
+      (async () => {
+        await page.goto(searchUrl(f.date), { waitUntil: 'domcontentloaded', timeout: 25000 });
+        if (/\/sorry\//.test(page.url())) throw new BlockedError('Google tạm chặn');
+        await page.waitForSelector('li [aria-label*="đồng Việt Nam"]', { timeout: 20000 });
+        // giống bước quét chính: chờ kết quả đổ về xong rồi mới mở rộng "Các chuyến bay khác"
+        await page
+          .waitForFunction(() => !/Đang lấy kết quả|Đang tải kết quả/.test(document.body.innerText), null, { timeout: 8000, polling: 500 })
+          .catch(() => {});
+        const more = page.locator('button:has-text("chuyến bay khác"), button:has-text("Hiện thêm")');
+        if (await more.count()) {
+          await more.first().click({ timeout: 5000 }).catch(() => {});
+          await page.waitForTimeout(2000);
+        }
+        const airlineRe = f.airline.replace(/\s+/g, '\\s*');
+        const depRe = `lúc\\s0?${f.dep.replace(/^0/, '')}\\b`;
+        // Chuyến có thể nằm trong "Các chuyến bay khác" — chờ tới khi nó xuất hiện sau khi mở rộng.
+        const handle = await page
+          .waitForFunction(
+            ([air, dep]) =>
+              [...document.querySelectorAll('li [aria-label]')].find((e) => {
+                const l = e.getAttribute('aria-label') || '';
+                return new RegExp(air).test(l) && new RegExp(dep).test(l) && /đồng/.test(l);
+              }) || false,
+            [airlineRe, depRe],
+            { timeout: 10000, polling: 500 },
+          )
+          .catch(() => null);
+        const el = handle?.asElement() ?? null;
+        if (!el) throw new Error('không thấy chuyến trên trang');
+        await el.click({ timeout: 5000 });
+        await page.waitForFunction(() => /Đặt vé với|Đặt với|Book with/.test(document.body.innerText), null, { timeout: 15000, polling: 500 });
+        await page
+          .waitForFunction(() => !/Đang tải|Đang lấy/.test(document.body.innerText), null, { timeout: 6000, polling: 500 })
+          .catch(() => {});
+        const sellers = parseSellers(await page.evaluate(() => document.body.innerText));
+        if (!sellers.length) throw new Error('không đọc được danh sách nơi bán');
+        return { sellers, booking_url: page.url() };
+      })(),
+      SELLER_TIMEOUT_MS,
+      'so giá nơi bán',
+    );
+  } finally {
+    await withTimeout(page.close(), 5000, 'đóng tab').catch(() => {});
+  }
+}
+
+if (sellersN > 0 && !blocked && all.length) {
+  const picks = pickForSellers();
+  const out = [];
+  const b2 = await chromium.launch({ headless: true });
+  try {
+    const ctx = await b2.newContext({
+      locale: 'vi-VN',
+      timezoneId: 'Asia/Ho_Chi_Minh',
+      bypassCSP: true,
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    });
+    for (const f of picks) {
+      if (Date.now() - startedAt > SELLERS_BUDGET_MS) {
+        out.push({ flight: f, error: 'hết thời gian' });
+        continue;
+      }
+      try {
+        let got;
+        for (let attempt = 1; attempt <= 2 && !got; attempt++) {
+          try {
+            got = await sellersFor(ctx, f);
+          } catch (e) {
+            if (e instanceof BlockedError || attempt === 2 || Date.now() - startedAt > SELLERS_BUDGET_MS) throw e;
+            await new Promise((r) => setTimeout(r, 3000));
+          }
+        }
+        const { sellers, booking_url } = got;
+        const official = sellers.find((x) => x.official) ?? sellers.find((x) => new RegExp(f.airline.split(' ')[0], 'i').test(x.seller));
+        const cheapest = [...sellers].sort((a, b) => a.price - b.price)[0];
+        out.push({
+          flight: f,
+          sellers: sellers.sort((a, b) => a.price - b.price),
+          official_price: official?.price ?? null,
+          cheapest_seller: cheapest,
+          saving_vs_official: official && cheapest && cheapest.price < official.price ? official.price - cheapest.price : 0,
+          booking_url,
+        });
+        console.error(`[nơi bán] ${f.date} ${f.dep} ${f.airline}: ${sellers.length} nơi`);
+      } catch (e) {
+        out.push({ flight: f, error: String(e.message).split('\n')[0] });
+        console.error(`[nơi bán] ${f.date} ${f.dep}: LỖI ${String(e.message).split('\n')[0]}`);
+        if (e instanceof BlockedError) break;
+      }
+      await new Promise((r) => setTimeout(r, 800 + Math.random() * 800));
+    }
+  } finally {
+    await withTimeout(b2.close(), 10000, 'đóng trình duyệt').catch(() => {});
+  }
+  result.sellers = out;
+  result.elapsed_sec = Math.round((Date.now() - startedAt) / 1000);
+}
+
 console.log(JSON.stringify(result, null, 2));
