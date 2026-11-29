@@ -5,8 +5,8 @@ import type { Config } from './config.js';
 import type { Memory } from './memory.js';
 import type { Skills } from './skills.js';
 import type { StateStore } from './state.js';
-import { escapeHtml, mdToTelegramHtml, splitMarkdown } from './telegram/format.js';
 import { ProgressMessage } from './telegram/progress.js';
+import { sendMarkdown } from './telegram/send.js';
 
 export interface Incoming {
   text: string;
@@ -232,21 +232,7 @@ export class Agent {
   }
 
   async sendAnswer(md: string, footerText?: string) {
-    const chunks = splitMarkdown(md || '(trống)');
-    for (let i = 0; i < chunks.length; i++) {
-      const last = i === chunks.length - 1;
-      let html = mdToTelegramHtml(chunks[i]);
-      if (last && footerText) html += `\n\n<i>${escapeHtml(footerText)}</i>`;
-      try {
-        await this.d.api.sendMessage(this.d.chatId, html, {
-          parse_mode: 'HTML',
-          link_preview_options: { is_disabled: true },
-        });
-      } catch {
-        // HTML lỗi → gửi chữ thuần
-        await this.send(chunks[i] + (last && footerText ? `\n\n${footerText}` : ''));
-      }
-    }
+    await sendMarkdown(this.d.api, this.d.chatId, md, { footer: footerText });
   }
 }
 

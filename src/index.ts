@@ -14,7 +14,7 @@ async function main() {
   const store = new StateStore(cfg.statePath, cfg.defaultModel);
   const memory = new Memory(cfg.memoryDir);
   const skills = new Skills(cfg.skillsDir, cfg.draftsDir, cfg.repoDir);
-  const { bot, agent, syncCommands } = createBot({ cfg, store, memory, skills });
+  const { bot, agent, syncCommands, tracker } = createBot({ cfg, store, memory, skills });
   const notify = (text: string) => bot.api.sendMessage(cfg.ownerId, text).catch((e) => console.error('notify', e));
 
   try {
@@ -59,6 +59,9 @@ async function main() {
   setInterval(housekeeping, 6 * 3600_000).unref();
 
   agent.scheduleRetry();
+  // Theo dõi giá vé: kiểm tra mỗi phút (tới giờ thì quét hằng ngày, chạy bù nếu lỡ giờ)
+  setTimeout(() => void tracker.tick(), 15_000).unref();
+  setInterval(() => void tracker.tick(), 60_000).unref();
   await syncCommands().catch((e) => console.error('setMyCommands', e));
 
   const shutdown = async (sig: string) => {

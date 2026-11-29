@@ -20,10 +20,11 @@ Telegram ──► bot (grammY, systemd) ──► claude -p --resume <session> 
 | Trí nhớ | 3 tầng: `profile.md` (mãi mãi), `tasks/*.md` (việc dở, 14 ngày không đụng → hỏi), `journal.md` (1 dòng/việc). |
 | Hết lượt | Báo giờ mở lại, nút ✅ để tự chạy lại khi mở. |
 | Model | Mặc định sonnet, `/model opus|sonnet|haiku`; skill có thể khai `model:` riêng. |
+| Theo dõi giá vé | "theo dõi thêm đi" → bot tự quét 07:15 mỗi ngày (không gọi Claude), so sánh với các lần trước, nút ✅ Chốt / 🗑 Xoá / 📊 Chi tiết; chạy bù nếu lỡ giờ; tự dừng khi hết ngày bay. |
 | File | Ảnh, PDF, tài liệu → `~/assistant-data/inbox/` (tự xoá sau 7 ngày). |
 | Vận hành | `/status`, thông báo khi khởi động/sự cố, tự dọn phiên cũ > 30 ngày, cảnh báo disk < 2G. |
 
-Lệnh: `/new /stop /status /model /skills /skill <tên> /undo [memory] /memory /tasks /forget <...> /help`
+Lệnh: `/new /stop /status /model /skills /skill <tên> /undo [memory] /memory /tasks /forget <...> /theodoi /help`
 
 ## An toàn
 
@@ -69,6 +70,8 @@ src/agent.ts         lượt chạy: hàng đợi/gộp, tiến độ, hết lư
 src/claude.ts        spawn claude -p, đọc stream-json, timeout/kill
 src/memory.ts        trí nhớ 3 tầng + git nội bộ
 src/skills.ts        skill, bản nháp, commit/push/revert
+src/tracking.ts      theo dõi giá: lưu lịch sử, snapshot, báo cáo so sánh
+src/tracker.ts       lịch quét hằng ngày, chạy bù, tự dừng, chốt/xoá
 workspace/CLAUDE.md  rule chung (thứ tự ưu tiên, bảo mật, trí nhớ)
 workspace/.claude/   settings (hook) + skills/
 deploy/              systemd unit, deploy.sh
@@ -76,4 +79,4 @@ deploy/              systemd unit, deploy.sh
 
 ## Bản 2 (chưa làm)
 
-Voice (speech-to-text), tác vụ theo lịch (nhắc việc, báo cáo sáng, hỏi việc cũ theo giờ cố định), mỗi topic Telegram một phiên.
+Voice (speech-to-text), các tác vụ theo lịch khác (nhắc việc, báo cáo sáng, hỏi việc cũ theo giờ cố định), mỗi topic Telegram một phiên.

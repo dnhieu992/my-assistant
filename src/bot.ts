@@ -8,6 +8,8 @@ import { fmtBytes, freeDiskBytes } from './housekeeping.js';
 import type { Memory } from './memory.js';
 import { toCommand, type Skills } from './skills.js';
 import type { StateStore } from './state.js';
+import { Tracker } from './tracker.js';
+import { sendMarkdown } from './telegram/send.js';
 
 const BUILTIN_COMMANDS: [string, string][] = [
   ['new', 'Bắt đầu cuộc trò chuyện mới (giữ trí nhớ)'],
@@ -20,6 +22,7 @@ const BUILTIN_COMMANDS: [string, string][] = [
   ['memory', 'Xem hồ sơ và việc đang mở'],
   ['tasks', 'Danh sách việc đang mở'],
   ['forget', 'Xoá một ký ức: /forget <nội dung>'],
+  ['theodoi', 'Danh sách vé đang theo dõi giá'],
   ['help', 'Hướng dẫn'],
 ];
 const BUILTIN = new Set([...BUILTIN_COMMANDS.map(([c]) => c), 'start']);
@@ -38,6 +41,7 @@ export function createBot({ cfg, store, memory, skills }: BotDeps) {
   const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: process.env.TZ || 'Asia/Ho_Chi_Minh' });
   /** Bản nháp skill đang chờ người dùng gửi nội dung sửa (sau khi bấm ✏️). */
   let awaitingDraftEdit: string | undefined;
+  const tracker = new Tracker(cfg, bot.api, store, memory);
 
   const agent = new Agent({
     api: bot.api,
@@ -50,6 +54,7 @@ export function createBot({ cfg, store, memory, skills }: BotDeps) {
       await memory.assertNoRemote();
       await memory.commit(`lượt chat ${new Date().toISOString()}`);
       await announceDrafts(turnStartedAt);
+      await tracker.detectChanges();
       await askStaleTasks();
     },
   });
@@ -217,7 +222,32 @@ export function createBot({ cfg, store, memory, skills }: BotDeps) {
     });
   });
 
+  bot.command('theodoi', async (ctx) => {
+    const act = tracker.store.active();
+    const kb = new InlineKeyboard();
+    for (const s of act) kb.text(`📊 ${s.title}`.slice(0, 60), `trk:full:${s.id}`).text('🗑', `trk:stop:${s.id}`).row();
+    await ctx.reply(tracker.listActiveText(), act.length ? { reply_markup: kb } : {});
+  });
+
   // ---- Nút bấm ----
+  bot.callbackQuery(/^trk:(done|stop|full):([a-z0-9-]+)$/, async (ctx) => {
+    const [, action, id] = ctx.match!;
+    await ctx.answerCallbackQuery();
+    if (action === 'full') {
+      await sendMarkdown(bot.api, cfg.ownerId, tracker.full(id));
+      return;
+    }
+    await ctx.editMessageReplyMarkup().catch(() => {});
+    const spec = await tracker.finish(id, action === 'done' ? 'done' : 'stopped', true);
+    if (!spec) return ctx.reply('Không tìm thấy theo dõi này.');
+    if (action === 'done') {
+      submit(ctx, {
+        text: `Tôi vừa bấm ✅ Chốt cho theo dõi vé "${spec.title}" (bot đã dừng theo dõi và ghi 1 dòng "Chốt: ..." vào journal.md). Hỏi ngắn tôi đã mua chuyến nào (ngày, giờ, hãng, giá) nếu chưa rõ; khi tôi trả lời thì bổ sung chi tiết vào đúng dòng đó trong journal.md.`,
+        files: [],
+      });
+    }
+  });
+
   bot.callbackQuery('retry:yes', async (ctx) => {
     const ok = agent.armRetry();
     await ctx.answerCallbackQuery();
@@ -343,5 +373,5 @@ export function createBot({ cfg, store, memory, skills }: BotDeps) {
 
   bot.catch((err) => console.error('bot error', err.error));
 
-  return { bot, agent, syncCommands };
+  return { bot, agent, syncCommands, tracker };
 }

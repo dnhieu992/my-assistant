@@ -1,6 +1,6 @@
 ---
 name: ve-may-bay
-description: Tìm và so sánh giá vé máy bay rẻ nhất (một ngày hoặc cả khoảng ngày), đánh dấu giá khuyến mãi, gửi link để đặt. Dùng khi tôi nói "tìm vé", "giá vé", "vé máy bay", "vé rẻ nhất", "đặt vé", "bay từ ... đến ...", "từ ngày ... đến ngày ...", "đặt vé cho gia đình", "khuyến mãi vé".
+description: Tìm và so sánh giá vé máy bay rẻ nhất (một ngày hoặc cả khoảng ngày), đánh dấu giá khuyến mãi, gửi link để đặt. Dùng khi tôi nói "tìm vé", "giá vé", "vé máy bay", "vé rẻ nhất", "đặt vé", "bay từ ... đến ...", "từ ngày ... đến ngày ...", "đặt vé cho gia đình", "khuyến mãi vé", "theo dõi vé", "theo dõi thêm", "chốt vé", "xoá theo dõi".
 ---
 
 ## Khi nào dùng
@@ -10,6 +10,7 @@ Chủ nhân muốn tìm / so sánh / đặt vé máy bay. Mục đích: **đặt
 1. lúc hoir tôi sẽ nói rõ timf gía vé rẻ nhất cho tôi, chỉ đặt cho mình tôi chiều đi tù A đến B , chỉ đặt một chiều: bạn đi scan vé tất cả các hãng, tất cả khung giờ, ưu tiên vị trí gânf cửa sổ , so sánh và dưa tôi các option giá rẻ nhất theo các khung giờ từ 7=> 12h, từ 12h=> 22:00 và từ 22:00 tới 07:00
 2. nếu tôi nói đặt vé chho gia định gồm tôi, con nhỏ và .... thì chỉ scan vé của vietnam airline, khung giờ từ 10h tới 18:00  trả về 3 vé rẻ nhất ở các khung giờ cách nhau tầm 4h
 3. thông hường tôi sẽ không nói rõ ngày mua vé cụ thể mà chỉ scan từ ngày đến ngày thôi, nên phải trả về theo cả ngày nữa. và có cách nào scan được khuyến mãi không
+4. nhiều lúc search toi sẽ chưa mua ngay lập tức tôi sẽ gõ theo dõi nó thêm đi, thì tôi muốn mỗi ngày bạn vào làm việc tương tự sau đó so sánh với các ngày trước đó, và đưa cho tôi kết quả cho tới khi tôi nói chốt rồi hoặc xoá theo dõi việc này đi
 
 ## Làm rõ (chủ nhân đã quyết định ngày 2026-11-29)
 - **"Đặt vé"** = tìm + so sánh + gửi link. Trợ lý **không** tự thanh toán (trang hãng chặn bot; không nhận thông tin thẻ). Chủ nhân tự bấm đặt.
@@ -23,6 +24,40 @@ Chủ nhân muốn tìm / so sánh / đặt vé máy bay. Mục đích: **đặt
   - 🔥 Đánh dấu vé **rẻ bất thường** (script gắn `promo_suspect` khi rẻ hơn ≥ 25% so với giá trung vị của các chuyến đã quét) — ghi "có thể là giá khuyến mãi, −X% so với mặt bằng".
   - 🔎 Tìm trên web **chương trình khuyến mãi đang chạy** của các hãng liên quan chặng/ngày bay (Vietjet, Vietnam Airlines, Bamboo, Vietravel): tên CTKM, điều kiện, thời gian mở bán / thời gian bay, nguồn. Chỉ lấy CTKM **còn hiệu lực** tại thời điểm hiện tại; không chắc còn hiệu lực → ghi rõ "chưa xác nhận".
   - Nói thật giới hạn khi được hỏi: không thấy được mã giảm giá trong app, ưu đãi thẻ/ví, giá hội viên.
+
+- **Theo dõi hằng ngày** (rule 4): **bot tự quét lúc 07:15 mỗi ngày** (không gọi Claude), so sánh với lần trước + mức thấp nhất từng thấy, gửi tóm tắt kèm nút ✅ Chốt / 🗑 Xoá theo dõi / 📊 Xem đầy đủ. Lỡ giờ (bot tắt) thì chạy bù trong ngày. Ngày bay đã qua tự bỏ; hết ngày → tự dừng, ghi nhật ký "hết hạn, chưa mua". Việc của Claude chỉ là **tạo / chốt / xoá** theo dõi (xem mục dưới).
+
+## Theo dõi giá (rule 4) — việc của Claude
+**Bắt đầu** — khi chủ nhân nói "theo dõi thêm đi", "theo dõi vé này"... (thường ngay sau một lần tìm vé):
+1. Lấy tham số của lần tìm gần nhất (chặng, khoảng ngày, chế độ, số khách). Không rõ → hỏi.
+2. Tạo/cập nhật task memory cho chuyến này (nếu chưa có), vd `tasks/ve-sgn-han-tet.md`.
+3. Ghi file `/root/assistant-data/tracking/<id>.json` (id = chữ thường, số, gạch ngang; thường trùng slug task):
+   ```json
+   {
+     "id": "ve-sgn-han-tet",
+     "title": "Vé SGN→HAN 26/12–08/01",
+     "mode": "personal",
+     "from": "SGN",
+     "to": "HAN",
+     "date_from": "2026-12-26",
+     "date_to": "2027-01-08",
+     "adults": 1,
+     "children": 0,
+     "infants": 0,
+     "task_slug": "ve-sgn-han-tet",
+     "status": "active",
+     "created": "2026-11-29"
+   }
+   ```
+   **Không** tự thêm trường `history` — bot tự quét mốc ban đầu ngay sau lượt này và lưu lịch sử.
+4. Trả lời ngắn: "👀 Đã bật theo dõi <title> — mỗi sáng 07:15 sẽ gửi so sánh giá. Nói *chốt* hoặc *xoá theo dõi* để dừng."
+
+**Chốt / Xoá** — khi chủ nhân nói "chốt vé … rồi", "đã mua vé …", "xoá theo dõi …", "thôi không theo dõi nữa":
+1. Tìm file theo dõi tương ứng trong `/root/assistant-data/tracking/` (đọc `title`, chỉ xét `status: "active"`). Nhiều file khớp → hỏi lại.
+2. Chỉ sửa trường `status` thành `"done"` (chốt/đã mua) hoặc `"stopped"` (xoá theo dõi). **Không** xoá file, **không** tự ghi journal hay xoá task — bot sẽ tự ghi 1 dòng journal và xoá task liên quan ngay sau lượt này.
+3. Chốt mà chủ nhân có nói đã mua chuyến nào → sau khi bot ghi journal, bổ sung chi tiết chuyến vào dòng "Chốt: <title>" trong journal.md (ở lượt sau hoặc khi được hỏi). Chưa nói → hỏi ngắn "Bạn mua chuyến nào (ngày, giờ, hãng, giá)?".
+
+**Hỏi tình hình** ("vé Tết giờ sao rồi?") → đọc file theo dõi (`history[]`: mỗi lần quét có `overall` rẻ nhất, `by_date`) và `<id>.latest.json` (lần quét gần nhất đầy đủ), trả lời từ dữ liệu đó; cần giá mới ngay thì chạy script như tìm vé thường.
 
 ## Cách làm
 1. Xác định: điểm đi/đến (mã IATA: Hà Nội=HAN, TP.HCM=SGN, Đà Nẵng=DAD, Phú Quốc=PQC, Nha Trang=CXR, Đà Lạt=DLI, Huế=HUI, Hải Phòng=HPH, Vinh=VII, Quy Nhơn=UIH, Cần Thơ=VCA...), **một ngày hoặc khoảng ngày** (YYYY-MM-DD, suy ra từ "tuần sau", "từ 18 đến 24/12", "cuối tháng 12"... theo thời điểm hiện tại). Thiếu điểm đi/đến hoặc ngày → hỏi.
@@ -94,3 +129,4 @@ Quét 694 chuyến lúc ...
 - [ ] Đã đánh dấu 🔥 các vé `promo_suspect` và có mục CTKM (hoặc ghi "không tìm thấy CTKM đang chạy")?
 - [ ] Ngày lỗi đã quét lại 1 lần; còn lỗi thì ghi rõ kèm link?
 - [ ] Mọi giá lấy từ output script, có thời điểm quét và link? Không nhắc ghế cửa sổ? Không tự thanh toán?
+- [ ] Theo dõi: file JSON đúng định dạng (from/to in hoa, ngày YYYY-MM-DD, status active, không có history)? Chốt/xoá: chỉ đổi `status`, không xoá file / không tự ghi journal?

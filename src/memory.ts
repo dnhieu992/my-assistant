@@ -156,6 +156,25 @@ export class Memory {
     return true;
   }
 
+  appendJournal(line: string) {
+    const p = path.join(this.dir, 'journal.md');
+    const cur = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '# Nhật ký kết quả\n';
+    fs.writeFileSync(p, `${cur.replace(/\n*$/, '\n')}${line}\n`);
+  }
+
+  appendTaskNote(slug: string, note: string) {
+    const t = this.listTasks().find((x) => x.slug === slug);
+    if (!t) return false;
+    fs.appendFileSync(t.file, `${fs.readFileSync(t.file, 'utf8').endsWith('\n') ? '' : '\n'}${note}\n`);
+    return true;
+  }
+
+  removeTask(slug: string) {
+    const t = this.listTasks().find((x) => x.slug === slug);
+    if (t) fs.rmSync(t.file, { force: true });
+    return Boolean(t);
+  }
+
   /** Ngữ cảnh nạp vào mỗi lượt: hồ sơ + DANH SÁCH việc đang mở (không nạp nội dung). */
   buildContext(): string {
     const profile = this.readProfile().trim();

@@ -18,6 +18,8 @@ export interface State {
   skillCommits: string[];
   cleanShutdown: boolean;
   lastDiskWarn?: number;
+  /** Ngày (YYYY-MM-DD giờ VN) đã chạy quét theo dõi vé hằng ngày */
+  lastTrackingRun?: string;
 }
 
 export class StateStore {

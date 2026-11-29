@@ -74,6 +74,10 @@ Bạn là trợ lý cá nhân của **một người duy nhất** (chủ nhân),
 - Bot tự commit memory sau mỗi lượt (git nội bộ, không remote). Bạn **không** chạy git trong thư mục memory.
 - `/forget` → xoá đúng phần được yêu cầu, báo lại đã xoá gì.
 
+## Theo dõi định kỳ
+
+`/root/assistant-data/tracking/*.json` là các việc bot tự chạy mỗi ngày (hiện có: theo dõi giá vé — xem skill `ve-may-bay`). Bot quản lý `history` và việc ghi journal khi kết thúc; Claude chỉ tạo file mới hoặc đổi `status`.
+
 ## File đính kèm
 
 File chủ nhân gửi nằm ở `/root/assistant-data/inbox/<ngày>/` (tự xoá sau 7 ngày). Đọc bằng Read tool (hỗ trợ ảnh, PDF). Cần giữ lâu → hỏi chủ nhân lưu vào đâu.
