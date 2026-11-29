@@ -4,11 +4,19 @@
  * Dựa trên cách làm của /root/tet-flights/scraper.js.
  *
  *   node scan.mjs --mode personal --from HAN --to SGN --date 2026-12-20
- *   node scan.mjs --mode family   --from HAN --to SGN --date 2026-12-20 --adults 2 --children 1 --infants 0
+ *   node scan.mjs --mode personal --from HAN --to SGN --date-from 2026-12-18 --date-to 2026-12-24
+ *   node scan.mjs --mode family   --from HAN --to SGN --date-from ... --date-to ... --adults 2 --children 1 --infants 0
+ *   node scan.mjs ... --dates 2026-12-21,2026-12-24      (chỉ quét lại các ngày bị lỗi)
  *
- * In ra JSON: { query, url, total_flights, groups: [{ label, flights: [...] }], note }
+ * stdout: JSON kết quả. stderr: tiến độ từng ngày.
  */
 import { chromium } from 'playwright';
+
+const MAX_DAYS = 31;
+const PROMO_RATIO = 0.75; // rẻ hơn ≥ 25% so với giá trung vị → nghi là giá khuyến mãi
+const CONCURRENCY = 2; // số tab quét song song
+const ATTEMPT_TIMEOUT_MS = 40_000; // tối đa cho 1 lần tải 1 ngày
+const BUDGET_MS = Number(process.env.SCAN_BUDGET_SEC ?? 420) * 1000; // tổng thời gian quét tối đa (7 phút)
 
 // ---------- tham số ----------
 const argv = process.argv.slice(2);
@@ -19,16 +27,47 @@ const opt = (name, def) => {
 const mode = opt('mode', 'personal');
 const from = String(opt('from', '')).toUpperCase();
 const to = String(opt('to', '')).toUpperCase();
-const date = opt('date', '');
+const dateFrom = opt('date-from', opt('date', String(opt('dates', '')).split(',')[0]));
+const dateTo = opt('date-to', opt('dates') ? String(opt('dates')).split(',').sort().pop() : dateFrom);
 const adults = Number(opt('adults', mode === 'family' ? 2 : 1));
 const children = Number(opt('children', 0)); // 2–11 tuổi
 const infants = Number(opt('infants', 0)); // dưới 2 tuổi, ngồi lòng
 const perWindow = Number(opt('top', 3));
 
-if (!/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-  console.error('Dùng: --from HAN --to SGN --date YYYY-MM-DD [--mode personal|family] [--adults N --children N --infants N]');
+const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+if (!/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to) || !isoRe.test(dateFrom) || !isoRe.test(dateTo)) {
+  console.error(
+    'Dùng: --from HAN --to SGN (--date YYYY-MM-DD | --date-from YYYY-MM-DD --date-to YYYY-MM-DD) [--mode personal|family] [--adults N --children N --infants N]',
+  );
   process.exit(2);
 }
+
+function dateRange(a, b) {
+  const out = [];
+  const d = new Date(`${a}T00:00:00Z`);
+  const end = new Date(`${b}T00:00:00Z`);
+  while (d <= end) {
+    out.push(d.toISOString().slice(0, 10));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+// --dates 2026-12-21,2026-12-24 : chỉ quét các ngày cụ thể (dùng để quét lại ngày bị lỗi)
+const dates = opt('dates') ? [...new Set(String(opt('dates')).split(',').map((d) => d.trim()).filter(Boolean))].sort() : dateRange(dateFrom, dateTo);
+if (dates.some((d) => !isoRe.test(d))) {
+  console.error('--dates phải dạng YYYY-MM-DD,YYYY-MM-DD');
+  process.exit(2);
+}
+if (!dates.length) {
+  console.error('date-from phải ≤ date-to');
+  process.exit(2);
+}
+if (dates.length > MAX_DAYS) {
+  console.error(`Khoảng ${dates.length} ngày vượt quá tối đa ${MAX_DAYS} ngày — hãy chia nhỏ.`);
+  process.exit(3);
+}
+const WEEKDAY = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+const weekday = (iso) => WEEKDAY[new Date(`${iso}T00:00:00Z`).getUTCDay()];
 
 // ---------- mã hoá tham số tfs (protobuf) của Google Flights ----------
 function varint(n) {
@@ -45,15 +84,15 @@ const lenField = (f, bytes) => [...tag(f, 2), ...varint(bytes.length), ...bytes]
 const intField = (f, n) => [...tag(f, 0), ...varint(n)];
 const str = (s) => [...Buffer.from(s, 'utf8')];
 
-function buildTfs() {
+function searchUrl(date) {
   const airport = (code) => lenField(2, str(code));
   const leg = [...lenField(2, str(date)), ...intField(5, 0), ...lenField(13, airport(from)), ...lenField(14, airport(to))];
   // Hành khách: 1 = người lớn, 2 = trẻ em, 4 = em bé ngồi lòng (packed repeated)
   const pax = [...Array(adults).fill(1), ...Array(children).fill(2), ...Array(infants).fill(4)];
   const bytes = [...lenField(3, leg), ...lenField(8, pax), ...intField(9, 1) /* phổ thông */, ...intField(19, 2) /* một chiều */];
-  return Buffer.from(bytes).toString('base64');
+  const tfs = Buffer.from(bytes).toString('base64');
+  return `https://www.google.com/travel/flights/search?tfs=${encodeURIComponent(tfs)}&hl=vi&gl=VN&curr=VND`;
 }
-const url = `https://www.google.com/travel/flights/search?tfs=${encodeURIComponent(buildTfs())}&hl=vi&gl=VN&curr=VND`;
 
 // ---------- đọc aria-label từng chuyến ----------
 function parseLabel(label) {
@@ -71,124 +110,258 @@ function parseLabel(label) {
   };
 }
 
-async function scrape() {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const ctx = await browser.newContext({
-      locale: 'vi-VN',
-      timezoneId: 'Asia/Ho_Chi_Minh',
-      userAgent:
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    });
-    const page = await ctx.newPage();
-    let lastErr;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-        await page.waitForFunction(
-          () =>
-            document.querySelectorAll('li [aria-label*="đồng Việt Nam"]').length > 0 ||
-            /Không có chuyến bay|Không tìm thấy/.test(document.body.innerText),
-          null,
-          { timeout: 45000 },
-        );
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-        // Mở rộng "Hiện thêm chuyến bay" nếu có, để thấy đủ mọi khung giờ
-        const more = page.locator('button:has-text("chuyến bay khác"), button:has-text("Hiện thêm")');
-        if (await more.count()) {
-          await more.first().click().catch(() => {});
-          await page.waitForTimeout(2500);
-        }
-        const labels = await page.$$eval('li', (ls) =>
-          ls
-            .map((l) => l.querySelector('[aria-label]')?.getAttribute('aria-label') || '')
-            .filter((t) => t.includes('đồng Việt Nam')),
-        );
-        return labels;
-      } catch (e) {
-        lastErr = e;
-        await page.waitForTimeout(3000 * attempt);
-      }
-    }
-    throw lastErr;
-  } finally {
-    await browser.close();
-  }
+class BlockedError extends Error {}
+
+function withTimeout(promise, ms, what) {
+  let t;
+  return Promise.race([
+    promise,
+    new Promise((_, rej) => (t = setTimeout(() => rej(new Error(`quá ${ms / 1000}s: ${what}`)), ms))),
+  ]).finally(() => clearTimeout(t));
 }
 
-// ---------- chọn lọc ----------
-const inRange = (t, a, b) => t >= a && t < b;
+async function scrapeDate(ctx, url) {
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const page = await ctx.newPage(); // tab mới mỗi lần thử — tránh trạng thái hỏng từ ngày trước
+    try {
+      return await withTimeout(loadFlights(page, url, attempt), ATTEMPT_TIMEOUT_MS, 'tải trang');
+    } catch (e) {
+      if (e instanceof BlockedError) throw e;
+      lastErr = e;
+      await new Promise((r) => setTimeout(r, 2000 * attempt));
+    } finally {
+      await withTimeout(page.close(), 5000, 'đóng tab').catch(() => {});
+    }
+  }
+  throw lastErr;
+}
+
+async function loadFlights(page, url, attempt) {
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  if (/\/sorry\//.test(page.url()) || /unusual traffic|lưu lượng truy cập bất thường/i.test(await page.content())) {
+    throw new BlockedError('Google tạm chặn (captcha "unusual traffic") — thử lại sau 15–30 phút');
+  }
+  // Chờ danh sách chuyến xuất hiện. KHÔNG dừng sớm theo chữ "Không tìm thấy" — chữ đó có thể
+  // xuất hiện tạm lúc trang đang tải (gây ra ngày 0 chuyến giả).
+  const appeared = await page
+    .waitForSelector('li [aria-label*="đồng Việt Nam"]', { timeout: 20000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!appeared) {
+    const noFlights = await page.evaluate(() => /Không có chuyến bay/.test(document.body.innerText));
+    if (noFlights && attempt >= 2) return []; // đã thử lại mà vẫn báo không có chuyến → tin là thật
+    throw new Error(noFlights ? 'báo không có chuyến — thử lại cho chắc' : 'trang không có danh sách chuyến (có thể bị chặn/tải lỗi)');
+  }
+  await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+  const more = page.locator('button:has-text("chuyến bay khác"), button:has-text("Hiện thêm")');
+  if (await more.count()) {
+    await more.first().click({ timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(2000);
+  }
+  const read = () =>
+    page.$$eval('li', (ls) =>
+      ls
+        .map((l) => l.querySelector('[aria-label]')?.getAttribute('aria-label') || '')
+        .filter((t) => t.includes('đồng Việt Nam')),
+    );
+  let labels = await read();
+  if (!labels.length) {
+    // danh sách có thể đang được vẽ lại (sau khi bấm "Hiện thêm") → chờ rồi đọc lại
+    await page.waitForSelector('li [aria-label*="đồng Việt Nam"]', { timeout: 8000 }).catch(() => {});
+    labels = await read();
+  }
+  if (!labels.length) throw new Error('danh sách chuyến rỗng sau khi tải');
+  return labels;
+}
 
 function dedupe(flights) {
   const best = new Map();
   for (const f of flights) {
-    const k = `${f.airline}|${f.dep}|${f.arr}`;
+    const k = `${f.date}|${f.airline}|${f.dep}|${f.arr}`;
     if (!best.has(k) || best.get(k).price > f.price) best.set(k, f);
   }
   return [...best.values()];
 }
 
-function groupPersonal(flights) {
-  const windows = [
-    { label: 'Sáng 07:00–12:00', test: (t) => inRange(t, '07:00', '12:00') },
-    { label: 'Chiều tối 12:00–22:00', test: (t) => inRange(t, '12:00', '22:00') },
-    { label: 'Đêm 22:00–07:00', test: (t) => t >= '22:00' || t < '07:00' },
-  ];
-  return windows.map((w) => ({
-    label: w.label,
-    flights: flights.filter((f) => w.test(f.dep)).sort((a, b) => a.price - b.price).slice(0, perWindow),
-  }));
-}
-
-const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-
-function groupFamily(flights) {
-  const vna = flights.filter((f) => f.airline === 'Vietnam Airlines' && f.dep >= '10:00' && f.dep <= '18:00');
-  // 3 mốc cách nhau ~4h: quanh 10h, 14h, 18h
-  const buckets = [
-    { label: 'Quanh 10h (10:00–11:59)', a: '10:00', b: '12:00' },
-    { label: 'Quanh 14h (12:00–15:59)', a: '12:00', b: '16:00' },
-    { label: 'Quanh 18h (16:00–18:00)', a: '16:00', b: '18:01' },
-  ];
-  const chosen = [];
-  const groups = buckets.map((bk) => {
-    const pick = vna.filter((f) => inRange(f.dep, bk.a, bk.b)).sort((x, y) => x.price - y.price)[0];
-    if (pick) chosen.push(pick);
-    return { label: bk.label, flights: pick ? [pick] : [] };
+// ---------- quét (2 tab song song, có ngân sách thời gian) ----------
+const startedAt = Date.now();
+const all = [];
+const days = []; // { date, weekday, url, count, error?, skipped? }
+let blocked = null;
+const browser = await chromium.launch({ headless: true });
+try {
+  const ctx = await browser.newContext({
+    locale: 'vi-VN',
+    timezoneId: 'Asia/Ho_Chi_Minh',
+    bypassCSP: true, // Google đôi khi trả CSP chặn waitForFunction
+    userAgent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   });
-  // Mốc nào trống → lấy chuyến rẻ nhất còn lại cách các chuyến đã chọn ≥ 3h
-  for (const g of groups) {
-    if (g.flights.length) continue;
-    const alt = vna
-      .filter((f) => !chosen.includes(f) && chosen.every((c) => Math.abs(toMin(c.dep) - toMin(f.dep)) >= 180))
-      .sort((x, y) => x.price - y.price)[0];
-    if (alt) {
-      chosen.push(alt);
-      g.flights = [alt];
-      g.label += ' — trống, thay bằng chuyến cách ≥3h';
+  const queue = dates.map((date, i) => ({ date, i }));
+  let done = 0;
+  const worker = async () => {
+    while (queue.length) {
+      const { date } = queue.shift();
+      const url = searchUrl(date);
+      const base = { date, weekday: weekday(date), url };
+      if (blocked || Date.now() - startedAt > BUDGET_MS) {
+        days.push({ ...base, count: 0, skipped: true, error: blocked ? 'bỏ qua vì Google đang chặn' : 'hết ngân sách thời gian' });
+        continue;
+      }
+      try {
+        const labels = await scrapeDate(ctx, url);
+        const flights = dedupe(labels.map(parseLabel).filter(Boolean).map((f) => ({ ...f, date, weekday: base.weekday })));
+        all.push(...flights);
+        days.push({ ...base, count: flights.length });
+        console.error(`[${++done}/${dates.length}] ${date}: ${flights.length} chuyến`);
+      } catch (e) {
+        if (e instanceof BlockedError) blocked = e.message;
+        const msg = String(e.message).split('\n')[0];
+        days.push({ ...base, count: 0, error: msg });
+        console.error(`[${++done}/${dates.length}] ${date}: LỖI ${msg}`);
+      }
+      await new Promise((r) => setTimeout(r, 600 + Math.random() * 900));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, dates.length) }, worker));
+} finally {
+  await withTimeout(browser.close(), 10000, 'đóng trình duyệt').catch(() => {});
+}
+days.sort((a, b) => a.date.localeCompare(b.date));
+
+// ---------- đánh dấu giá rẻ bất thường ----------
+function median(xs) {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
+}
+function markPromo(flights) {
+  const med = median(flights.map((f) => f.price));
+  for (const f of flights) {
+    if (med && f.price <= med * PROMO_RATIO) {
+      f.promo_suspect = true;
+      f.below_median_pct = Math.round((1 - f.price / med) * 100);
     }
   }
-  return { groups, vnaCount: vna.length };
+  return med;
 }
 
-// ---------- main ----------
-const labels = await scrape();
-const flights = dedupe(labels.map(parseLabel).filter(Boolean));
-const out = {
-  query: { mode, from, to, date, adults, children, infants, nonstop_only: true, cabin: 'Phổ thông', one_way: true },
-  scanned_at: new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false }),
-  source: 'Google Flights',
-  url,
-  total_flights: flights.length,
-  airlines: [...new Set(flights.map((f) => f.airline))],
-};
-if (mode === 'family') {
-  const { groups, vnaCount } = groupFamily(flights);
-  out.groups = groups;
-  out.vna_flights_10_18 = vnaCount;
-} else {
-  out.groups = groupPersonal(flights);
-  out.cheapest_overall = [...flights].sort((a, b) => a.price - b.price)[0] ?? null;
+// ---------- chọn lọc ----------
+const inRange = (t, a, b) => t >= a && t < b;
+const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const byPrice = (a, b) => a.price - b.price;
+
+const WINDOWS = [
+  { key: 'morning', label: 'Sáng 07:00–12:00', test: (t) => inRange(t, '07:00', '12:00') },
+  { key: 'afternoon', label: 'Chiều tối 12:00–22:00', test: (t) => inRange(t, '12:00', '22:00') },
+  { key: 'night', label: 'Đêm 22:00–07:00', test: (t) => t >= '22:00' || t < '07:00' },
+];
+
+function personal() {
+  const med = markPromo(all);
+  const groups = WINDOWS.map((w) => ({
+    label: w.label,
+    flights: all.filter((f) => w.test(f.dep)).sort(byPrice).slice(0, perWindow),
+  }));
+  const out = { price_stats: { median: med, min: all.length ? Math.min(...all.map((f) => f.price)) : null }, groups };
+  out.cheapest_overall = [...all].sort(byPrice)[0] ?? null;
+  if (dates.length > 1) {
+    out.daily = days.map((d) => {
+      const fl = all.filter((f) => f.date === d.date);
+      const row = { date: d.date, weekday: d.weekday, error: d.error };
+      for (const w of WINDOWS) row[w.key] = fl.filter((f) => w.test(f.dep)).sort(byPrice)[0] ?? null;
+      row.cheapest = fl.sort(byPrice)[0]?.price ?? null;
+      return row;
+    });
+    const valid = out.daily.filter((r) => r.cheapest != null);
+    out.cheapest_day = valid.sort((a, b) => a.cheapest - b.cheapest)[0]?.date ?? null;
+  }
+  return out;
 }
-out.note = 'Giá "Từ X đồng" theo Google Flights tại thời điểm quét; giá cuối cùng xác nhận trên trang hãng.';
-console.log(JSON.stringify(out, null, 2));
+
+function pickFamily(flights) {
+  const vna = flights.filter((f) => f.airline === 'Vietnam Airlines' && f.dep >= '10:00' && f.dep <= '18:00');
+  const buckets = [
+    { label: 'Quanh 10h', a: '10:00', b: '12:00' },
+    { label: 'Quanh 14h', a: '12:00', b: '16:00' },
+    { label: 'Quanh 18h', a: '16:00', b: '18:01' },
+  ];
+  const chosen = [];
+  const slots = buckets.map((bk) => {
+    const pick = vna.filter((f) => inRange(f.dep, bk.a, bk.b)).sort(byPrice)[0] ?? null;
+    if (pick) chosen.push(pick);
+    return { label: bk.label, flight: pick };
+  });
+  for (const s of slots) {
+    if (s.flight) continue;
+    const alt = vna
+      .filter((f) => !chosen.includes(f) && chosen.every((c) => Math.abs(toMin(c.dep) - toMin(f.dep)) >= 180))
+      .sort(byPrice)[0];
+    if (alt) {
+      chosen.push(alt);
+      s.flight = alt;
+      s.label += ' (trống — thay bằng chuyến cách ≥3h)';
+    }
+  }
+  return { slots, vnaCount: vna.length };
+}
+
+function family() {
+  const vnaAll = all.filter((f) => f.airline === 'Vietnam Airlines' && f.dep >= '10:00' && f.dep <= '18:00');
+  const med = markPromo(vnaAll);
+  const daily = days.map((d) => {
+    const { slots, vnaCount } = pickFamily(all.filter((f) => f.date === d.date));
+    const prices = slots.map((s) => s.flight?.price).filter((p) => p != null);
+    return {
+      date: d.date,
+      weekday: d.weekday,
+      url: d.url,
+      error: d.error,
+      vna_flights_10_18: vnaCount,
+      slots,
+      cheapest: prices.length ? Math.min(...prices) : null,
+    };
+  });
+  const out = { price_stats: { median: med }, daily };
+  if (dates.length > 1) {
+    out.top3_days = daily
+      .filter((r) => r.cheapest != null)
+      .sort((a, b) => a.cheapest - b.cheapest)
+      .slice(0, 3)
+      .map((r) => r.date);
+  }
+  return out;
+}
+
+const result = {
+  query: {
+    mode,
+    from,
+    to,
+    date_from: dateFrom,
+    date_to: dateTo,
+    days: dates.length,
+    adults,
+    children,
+    infants,
+    nonstop_only: true,
+    cabin: 'Phổ thông',
+    one_way: true,
+  },
+  scanned_at: new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false }),
+  source: 'Google Flights (giá tổng cho tất cả hành khách)',
+  url: days[0]?.url,
+  urls_by_date: Object.fromEntries(days.map((d) => [d.date, d.url])),
+  total_flights: all.length,
+  airlines: [...new Set(all.map((f) => f.airline))],
+  failed_dates: days.filter((d) => d.error && !d.skipped).map((d) => ({ date: d.date, error: d.error })),
+  skipped_dates: days.filter((d) => d.skipped).map((d) => d.date),
+  incomplete: days.some((d) => d.error || d.skipped),
+  blocked_by_google: blocked,
+  elapsed_sec: Math.round((Date.now() - startedAt) / 1000),
+  ...(mode === 'family' ? family() : personal()),
+  note: `promo_suspect = rẻ hơn ≥ ${Math.round((1 - PROMO_RATIO) * 100)}% so với giá trung vị của các chuyến đã quét (có thể là giá khuyến mãi). Giá xác nhận lại trên trang hãng khi đặt.`,
+};
+console.log(JSON.stringify(result, null, 2));
